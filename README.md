@@ -169,6 +169,14 @@ Direct chats appear as `<phone>@s.whatsapp.net`, groups as `<id>@g.us`. The Go `
 must have been authenticated (QR scan) and synced at least once for the `chats` table to be
 populated.
 
+### Recommended: also gate writes in your MCP client
+
+The allowlist controls *which conversations are reachable*; it does not, by itself, make the client
+pause before sending. For a complete setup, pair it with a confirmation prompt on the
+write/side-effecting tools in your MCP client. For Claude Code, see
+[`docs/claude-code-setup.md`](docs/claude-code-setup.md) and the copy-pasteable
+[`claude-code-settings.example.json`](claude-code-settings.example.json).
+
 ## Usage
 
 Once connected, you can interact with your WhatsApp contacts through Claude, leveraging Claude's AI capabilities in your WhatsApp conversations.
