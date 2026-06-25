@@ -78,6 +78,104 @@ Scope these rules to wherever you registered the server — user-level settings
 (`~/.claude/settings.json`) if WhatsApp should be available everywhere, or a project's
 `.claude/settings.json` to keep it to one repo.
 
+## Protect the database from direct access
+
+> [!WARNING]
+> The MCP allowlist and the `ask` rules above govern only the **MCP tools**. They do nothing to stop
+> a shell command or file read from reaching the raw data. All messages live in a plaintext SQLite
+> file at `whatsapp-bridge/store/messages.db` (alongside `whatsapp.db`, which holds your login
+> session), and the bridge serves an unauthenticated HTTP API on `localhost:8080`. Without the extra
+> controls below, an agent in `auto`/`bypassPermissions` mode could run, with no prompt:
+>
+> ```bash
+> sqlite3 whatsapp-bridge/store/messages.db "SELECT * FROM messages"   # every chat
+> strings whatsapp-bridge/store/messages.db                            # same, no sqlite needed
+> curl -s localhost:8080/api/download -d '{"message_id":"...","chat_jid":"..."}'  # off-list media
+> ```
+>
+> and read conversations the allowlist was meant to hide.
+
+To make the database reachable **only** through the guarded MCP tools, add two layers. Use absolute
+paths to the store directory (adjust to where you cloned this repo):
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Read(//ABS/PATH/whatsapp-mcp/whatsapp-bridge/store/**)",
+      "Edit(//ABS/PATH/whatsapp-mcp/whatsapp-bridge/store/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyRead": ["/ABS/PATH/whatsapp-mcp/whatsapp-bridge/store"]
+    }
+  }
+}
+```
+
+- **`permissions.deny`** blocks Claude's built-in `Read`/`Edit`/`Grep`/`Glob` tools and the file
+  commands it recognizes in Bash (`cat`, `head`, `tail`, `sed`). Deny rules are evaluated before
+  any allow rule and **apply in every permission mode, including `auto`**. The `//` prefix means an
+  absolute filesystem path.
+- **`sandbox.filesystem.denyRead`** is the part that actually closes the hole. Deny rules do **not**
+  cover arbitrary subprocesses — `sqlite3`, `python`, `strings`, `xxd`, `curl` would still read the
+  file. The sandbox enforces the boundary at the OS level (bubblewrap on Linux, Seatbelt on macOS)
+  for **every** Bash subprocess and its children, so none of those can read the directory, and the
+  bridge's `localhost:8080` API is unreachable from sandboxed Bash too.
+- **`allowUnsandboxedCommands: false`** (the "Strict sandbox mode" shown on the `/sandbox` Overrides
+  tab) is required for a *hard* guarantee. By default this is `true`: when a command fails because of
+  a sandbox restriction, Claude may retry it with `dangerouslyDisableSandbox`, which runs it
+  **outside** the sandbox. A `denyRead`-blocked `sqlite3 .../messages.db` could therefore be retried
+  unsandboxed and slip through, because the `deny` rules above do not cover `sqlite3`. Setting this
+  to `false` makes `dangerouslyDisableSandbox` ignored entirely, so a sandbox-denied read can never
+  fall back. The cost: commands that genuinely cannot be sandboxed (e.g. `docker`, tools needing a
+  not-yet-allowed network host) hard-fail instead of falling back; add those to
+  `sandbox.excludedCommands` as needed.
+
+### What this does and does not touch
+
+The sandbox is a per-command wrapper around the **Bash tool that Claude Code runs**, not a
+system-wide rule. It does not change file permissions on disk and does not affect:
+
+- you running `sqlite3 .../messages.db` in your own terminal,
+- the Go bridge you run in your terminal,
+- the **MCP server itself** — Claude Code launches it as its own process (not via the Bash tool), so
+  it is outside the sandbox and keeps reading the DB and enforcing the allowlist normally.
+
+That is exactly why these controls block *direct* access without breaking the *MCP* path.
+
+### Requirements and setup (Linux/macOS)
+
+- **macOS:** nothing to install (built-in Seatbelt).
+- **Linux/WSL2:** install `bubblewrap` and `socat` (e.g. `sudo apt-get install bubblewrap socat`, or
+  `sudo pacman -S bubblewrap socat` on Arch). The optional seccomp helper is
+  `npm install -g @anthropic-ai/sandbox-runtime`.
+- Put the config in **user settings** (`~/.claude/settings.json`) rather than project settings, so the
+  database is protected from a Claude Code session started in *any* directory, not just this project.
+- Restart Claude Code, then run `/sandbox` to confirm it is active and dependencies are satisfied.
+
+Verify the boundary holds. From a **Claude Code Bash call** these should be blocked, while the same
+commands in your **own terminal** still return data:
+
+```bash
+sqlite3 .../whatsapp-bridge/store/messages.db "SELECT count(*) FROM messages"
+cat .../whatsapp-bridge/store/messages.db | head -c 16
+```
+
+> [!IMPORTANT]
+> **A blocked read reports the file as *missing*, not *forbidden*** — the sandbox masks the path as
+> `ENOENT`. So `sqlite3 … "SELECT …"` → `no such table: messages` (it opens an empty DB at the masked
+> path) and `cat`/`strings` → `No such file or directory`. **These mean the block is working, not that
+> data is lost.** The DB is intact — verify with the same command in your own terminal. If a Claude
+> Code Bash call returns real data, the sandbox isn't enforcing: recheck `/sandbox` (Strict mode on)
+> and that `sandbox.enabled` is in *user* settings, then restart.
+
+See [Claude Code sandboxing](https://code.claude.com/docs/en/sandboxing) and
+[permissions](https://code.claude.com/docs/en/permissions) for the full reference.
+
 ## 3. Verify your setup
 
 Run the checker against your project to confirm the wiring is correct before you trust it:

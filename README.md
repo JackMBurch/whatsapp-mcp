@@ -156,6 +156,17 @@ If `WHATSAPP_ALLOWED_CONFIG` is unset, the file is missing/unreadable, or it lis
 allowlist is **empty and nothing is accessible** — reads return nothing and sends are refused. The
 file is re-read on every call, so edits take effect without restarting the server.
 
+> [!WARNING]
+> **The allowlist only protects access *through the MCP tools*.** All message history is stored in
+> a plaintext SQLite database at `whatsapp-bridge/store/messages.db`, and the Go bridge exposes an
+> unauthenticated HTTP API on `localhost:8080`. An AI agent that can run shell commands or read
+> files (e.g. `sqlite3 .../messages.db`, `cat`, `strings`, `curl localhost:8080/api/download`) can
+> read **every** conversation, completely bypassing this allowlist. If you run this MCP from an
+> agent that has Bash/file access — especially in an unattended or auto-approve mode — you **must**
+> also block direct access to the store directory at the OS level. See
+> [`docs/claude-code-setup.md`](docs/claude-code-setup.md#protect-the-database-from-direct-access)
+> for how to do this with Claude Code's sandbox and deny rules.
+
 ### Finding a chat's JID
 
 Because an empty allowlist hides everything from the MCP, bootstrap by reading the bridge's local

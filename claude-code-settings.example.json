@@ -1,5 +1,6 @@
 {
   "_comment": "Example Claude Code permission rules for the WhatsApp MCP. Read-only tools run silently (allow); write/side-effecting tools always prompt for confirmation (ask), which fires in every permission mode including auto. Merge into your user (~/.claude/settings.json) or project (.claude/settings.json) settings. See docs/claude-code-setup.md.",
+  "_comment_db_protection": "These rules guard only the MCP tools, not raw shell reads of whatsapp-bridge/store/ (sqlite3, strings, curl localhost:8080). To block those, add permissions.deny (Read/Edit) + a sandbox denyRead on the store dir with allowUnsandboxedCommands:false. Needs machine-specific absolute paths — see 'Protect the database from direct access' in docs/claude-code-setup.md.",
   "permissions": {
     "allow": [
       "mcp__whatsapp__search_contacts",
