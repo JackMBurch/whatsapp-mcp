@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from typing import List, Dict, Any, Optional
 from mcp.server.fastmcp import FastMCP
 from whatsapp import (
@@ -18,6 +19,19 @@ from whatsapp import (
 # Initialize FastMCP server
 mcp = FastMCP("whatsapp")
 
+
+def _as_dict(obj: Any) -> Optional[Dict[str, Any]]:
+    """Serialize a whatsapp dataclass (Chat/Contact/MessageContext/...) to a dict.
+
+    FastMCP derives an output schema from each tool's return annotation and
+    validates the result against it. The underlying whatsapp.py helpers return
+    dataclass instances, which fail that validation ("input should be a valid
+    dictionary"); asdict() recurses into nested dataclasses and renders datetimes
+    as ISO strings, producing JSON-serializable output. None is passed through so
+    "not found" results stay null (tools that can return it are annotated Optional).
+    """
+    return asdict(obj) if obj is not None else None
+
 @mcp.tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
     """Search WhatsApp contacts by name or phone number.
@@ -26,7 +40,7 @@ def search_contacts(query: str) -> List[Dict[str, Any]]:
         query: Search term to match against contact names or phone numbers
     """
     contacts = whatsapp_search_contacts(query)
-    return contacts
+    return [_as_dict(c) for c in contacts]
 
 @mcp.tool()
 def list_messages(
@@ -93,10 +107,10 @@ def list_chats(
         include_last_message=include_last_message,
         sort_by=sort_by
     )
-    return chats
+    return [_as_dict(c) for c in chats]
 
 @mcp.tool()
-def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]:
+def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by JID.
     
     Args:
@@ -104,17 +118,17 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Dict[str, Any]
         include_last_message: Whether to include the last message (default True)
     """
     chat = whatsapp_get_chat(chat_jid, include_last_message)
-    return chat
+    return _as_dict(chat)
 
 @mcp.tool()
-def get_direct_chat_by_contact(sender_phone_number: str) -> Dict[str, Any]:
+def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by sender phone number.
     
     Args:
         sender_phone_number: The phone number to search for
     """
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number)
-    return chat
+    return _as_dict(chat)
 
 @mcp.tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str, Any]]:
@@ -126,7 +140,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Dict[str
         page: Page number for pagination (default 0)
     """
     chats = whatsapp_get_contact_chats(jid, limit, page)
-    return chats
+    return [_as_dict(c) for c in chats]
 
 @mcp.tool()
 def get_last_interaction(jid: str) -> str:
@@ -152,7 +166,7 @@ def get_message_context(
         after: Number of messages to include after the target message (default 5)
     """
     context = whatsapp_get_message_context(message_id, before, after)
-    return context
+    return _as_dict(context)
 
 @mcp.tool()
 def send_message(

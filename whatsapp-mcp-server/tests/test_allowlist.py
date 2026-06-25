@@ -108,8 +108,27 @@ def test_get_contact_chats_filters():
 
 def test_get_last_interaction_guarded():
     set_allowlist([ALLOWED_DIRECT, ALLOWED_GROUP])
-    assert wa.get_last_interaction(ALLOWED_DIRECT) is not None
-    assert wa.get_last_interaction(OFFLIST_DIRECT) is None
+    assert "hi from alice" in wa.get_last_interaction(ALLOWED_DIRECT)
+    # Off-list returns the generic "no interaction" sentinel -- never real content,
+    # and indistinguishable from an allowlisted-but-empty chat (no existence oracle).
+    off = wa.get_last_interaction(OFFLIST_DIRECT)
+    assert "secret from mallory" not in off
+    assert "No previous interaction" in off
+
+
+# --- bare-phone shortcut resolves direct chats only -------------------------
+def test_bare_phone_matches_direct_chat():
+    set_allowlist([ALLOWED_DIRECT])
+    assert wa.is_allowed("1111111111") is True          # bare phone -> direct chat
+    assert wa.is_allowed(ALLOWED_DIRECT) is True
+
+
+def test_bare_id_never_matches_group():
+    # A group is allowlisted by its full @g.us JID; passing the bare group id
+    # must NOT resolve to it (the shortcut is for direct chats only).
+    set_allowlist([ALLOWED_GROUP])
+    assert wa.is_allowed(ALLOWED_GROUP) is True
+    assert wa.is_allowed("120363000000000000") is False
 
 
 # --- sends / downloads guarded ----------------------------------------------

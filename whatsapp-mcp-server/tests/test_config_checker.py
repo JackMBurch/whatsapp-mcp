@@ -92,6 +92,26 @@ def test_wildcard_allow_fails():
         assert any("auto-approve" in e for e in errors)
 
 
+def test_partial_glob_allow_on_writes_fails():
+    # A partial wildcard like 'send*' auto-approves every send_* tool and must
+    # be rejected even though it is not a whole-server wildcard.
+    with tempfile.TemporaryDirectory() as tmp:
+        allow = [f"mcp__whatsapp__{t}" for t in READ] + ["mcp__whatsapp__send*"]
+        errors, _, _ = run(make_project(tmp, allow=allow))
+        assert any("send_message" in e and "send*" in e for e in errors)
+        assert any("send_file" in e for e in errors)
+
+
+def test_glob_covered_reads_do_not_warn():
+    # A read-covering glob means those reads won't prompt, so no read-only warning.
+    with tempfile.TemporaryDirectory() as tmp:
+        allow = ["mcp__whatsapp__get*", "mcp__whatsapp__list_messages",
+                 "mcp__whatsapp__list_chats", "mcp__whatsapp__search_contacts"]
+        errors, warnings, _ = run(make_project(tmp, allow=allow))
+        assert errors == [], errors
+        assert not any("read-only" in w for w in warnings)
+
+
 def test_empty_allowlist_warns_not_errors():
     with tempfile.TemporaryDirectory() as tmp:
         errors, warnings, _ = run(make_project(tmp, allowed_jids=()))

@@ -3,6 +3,7 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
 import os.path
+import sys
 import requests
 import json
 import audio
@@ -17,35 +18,73 @@ WHATSAPP_API_BASE_URL = "http://localhost:8080/api"
 # lists no entries, the allowlist is empty and NO conversation is accessible.
 ALLOWED_CONFIG_PATH = os.environ.get("WHATSAPP_ALLOWED_CONFIG")
 
+# Direct (1:1) chats are stored as "<phone>@s.whatsapp.net"; the bare-phone
+# shortcut in is_allowed() only resolves these, never group (@g.us) JIDs.
+DIRECT_JID_SUFFIX = "@s.whatsapp.net"
+
+# load_allowed_jids() caches its parsed result keyed on the config file's
+# (mtime, size). A single list_messages with context fans out to many guard
+# checks; without a cache each would re-open and re-parse the JSON. Keying on
+# mtime/size means any edit to the file is picked up on the very next call (no
+# restart, no staleness window) while an unchanged file is parsed only once.
+_allowlist_cache: Optional[set] = None
+_allowlist_cache_key: Optional[Tuple[int, int]] = None
+
+
+def _warn(message: str) -> None:
+    """Emit a warning to stderr.
+
+    The MCP server speaks JSON-RPC over stdout (transport='stdio'), so anything
+    printed to stdout corrupts the protocol stream. Guard warnings must go to
+    stderr only.
+    """
+    print(message, file=sys.stderr)
+
 
 def load_allowed_jids() -> set:
     """Return the set of allowed conversation JIDs.
 
-    Read fresh on each call so edits to the config file take effect without
-    restarting the server. Fails closed (empty set) on any problem.
+    Fails closed (empty set) when the env var is unset or the file is
+    missing/unreadable/invalid. Result is cached and invalidated automatically
+    whenever the config file's mtime or size changes.
     """
+    global _allowlist_cache, _allowlist_cache_key
     if not ALLOWED_CONFIG_PATH:
-        print("Warning: WHATSAPP_ALLOWED_CONFIG is not set; failing closed (no conversations allowed).")
+        _warn("Warning: WHATSAPP_ALLOWED_CONFIG is not set; failing closed (no conversations allowed).")
         return set()
+
+    try:
+        st = os.stat(ALLOWED_CONFIG_PATH)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError as e:
+        _warn(f"Warning: could not load allowlist from {ALLOWED_CONFIG_PATH}: {e}; failing closed.")
+        return set()
+
+    if _allowlist_cache is not None and key == _allowlist_cache_key:
+        return _allowlist_cache
+
+    jids: set = set()
     try:
         with open(ALLOWED_CONFIG_PATH, 'r') as f:
             data = json.load(f)
-        jids = set()
         for entry in data.get("allowed", []):
             jid = entry.get("jid") if isinstance(entry, dict) else entry
             if jid:
                 jids.add(jid.strip())
-        return jids
     except (OSError, json.JSONDecodeError, AttributeError) as e:
-        print(f"Warning: could not load allowlist from {ALLOWED_CONFIG_PATH}: {e}; failing closed.")
-        return set()
+        _warn(f"Warning: could not load allowlist from {ALLOWED_CONFIG_PATH}: {e}; failing closed.")
+        jids = set()
+
+    _allowlist_cache = jids
+    _allowlist_cache_key = key
+    return jids
 
 
 def is_allowed(identifier: Optional[str]) -> bool:
     """True if identifier (a full JID or a bare phone number) is allowlisted.
 
     Groups must be listed by their full @g.us JID; the bare-phone shortcut only
-    resolves direct chats (<phone>@s.whatsapp.net).
+    resolves direct chats (<phone>@s.whatsapp.net) and never matches a group.
     """
     if not identifier:
         return False
@@ -56,9 +95,14 @@ def is_allowed(identifier: Optional[str]) -> bool:
     if ident in allowed:
         return True
     if '@' not in ident:
-        if f"{ident}@s.whatsapp.net" in allowed:
+        # Bare phone number: only ever resolve to a direct chat, so a bare group
+        # id can never match an allowlisted @g.us entry.
+        if f"{ident}{DIRECT_JID_SUFFIX}" in allowed:
             return True
-        if any(j.split('@')[0] == ident for j in allowed):
+        if any(
+            j.endswith(DIRECT_JID_SUFFIX) and j.split('@', 1)[0] == ident
+            for j in allowed
+        ):
             return True
     return False
 
@@ -151,7 +195,7 @@ def get_sender_name(sender_jid: str) -> str:
             return sender_jid
         
     except sqlite3.Error as e:
-        print(f"Database error while getting sender name: {e}")
+        _warn(f"Database error while getting sender name: {e}")
         return sender_jid
     finally:
         if 'conn' in locals():
@@ -174,7 +218,7 @@ def format_message(message: Message, show_chat_info: bool = True) -> str:
         sender_name = get_sender_name(message.sender) if not message.is_from_me else "Me"
         output += f"From: {sender_name}: {content_prefix}{message.content}\n"
     except Exception as e:
-        print(f"Error formatting message: {e}")
+        _warn(f"Error formatting message: {e}")
     return output
 
 def format_messages_list(messages: List[Message], show_chat_info: bool = True) -> str:
@@ -290,7 +334,7 @@ def list_messages(
         return format_messages_list(result, show_chat_info=True)
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return f"Error retrieving messages: {e}"
     finally:
         if 'conn' in locals():
@@ -387,7 +431,7 @@ def get_message_context(
         )
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         raise
     finally:
         if 'conn' in locals():
@@ -466,7 +510,7 @@ def list_chats(
         return result
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return []
     finally:
         if 'conn' in locals():
@@ -510,7 +554,7 @@ def search_contacts(query: str) -> List[Contact]:
         return result
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return []
     finally:
         if 'conn' in locals():
@@ -562,7 +606,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
         return result
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return []
     finally:
         if 'conn' in locals():
@@ -596,7 +640,7 @@ def get_last_interaction(jid: str) -> str:
         msg_data = cursor.fetchone()
         
         if not msg_data:
-            return None
+            return "No previous interaction found with this contact."
             
         message = Message(
             timestamp=datetime.fromisoformat(msg_data[0]),
@@ -612,8 +656,8 @@ def get_last_interaction(jid: str) -> str:
         return format_message(message)
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
-        return None
+        _warn(f"Database error: {e}")
+        return f"Error retrieving last interaction: {e}"
     finally:
         if 'conn' in locals():
             conn.close()
@@ -662,7 +706,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]
         )
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return None
     finally:
         if 'conn' in locals():
@@ -706,7 +750,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
         )
         
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        _warn(f"Database error: {e}")
         return None
     finally:
         if 'conn' in locals():
@@ -835,7 +879,7 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
     """
     try:
         if not is_allowed(chat_jid):
-            print("Chat not in allowed conversations")
+            _warn("Chat not in allowed conversations")
             return None
 
         url = f"{WHATSAPP_API_BASE_URL}/download"
@@ -850,21 +894,21 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
             result = response.json()
             if result.get("success", False):
                 path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
+                _warn(f"Media downloaded successfully: {path}")
                 return path
             else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
+                _warn(f"Download failed: {result.get('message', 'Unknown error')}")
                 return None
         else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
+            _warn(f"Error: HTTP {response.status_code} - {response.text}")
             return None
             
     except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
+        _warn(f"Request error: {str(e)}")
         return None
     except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
+        _warn(f"Error parsing response: {response.text}")
         return None
     except Exception as e:
-        print(f"Unexpected error: {str(e)}")
+        _warn(f"Unexpected error: {str(e)}")
         return None

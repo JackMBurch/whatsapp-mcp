@@ -9,3 +9,6 @@ __pycache__/
 
 # Local conversation allowlist (never commit real JIDs; commit only the .sample)
 whatsapp-allowed.json
+
+# Compiled Go bridge binary (build artifact, not source)
+whatsapp-bridge/whatsapp-client

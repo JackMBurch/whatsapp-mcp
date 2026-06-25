@@ -14,6 +14,7 @@ This complements the server-side enforcement (see whatsapp-mcp-server/whatsapp.p
 and tests/test_allowlist.py): the server decides *which conversations are
 reachable*; these rules decide *whether you are asked before a reachable send*.
 """
+import fnmatch
 import json
 import os
 import sys
@@ -116,21 +117,33 @@ def check_project(project_dir, settings_files=None):
     allow, ask = gather_rules(settings_files)
     prefix = f"mcp__{key}__"
 
-    # A whole-server or wildcard allow would auto-approve writes -> unsafe.
-    for bad in (key, f"{prefix}", f"{prefix}*", f"mcp__{key}"):
-        if bad in allow:
-            errors.append(f"'{bad}' in permissions.allow auto-approves write tools; remove it")
+    # A whole-server or wildcard allow would auto-approve every tool -> unsafe.
+    whole_server = {key, prefix, f"{prefix}*", f"mcp__{key}", f"mcp__{key}*"}
+    flagged = whole_server & allow
+    for bad in sorted(flagged):
+        errors.append(f"'{bad}' in permissions.allow auto-approves write tools; remove it")
 
     for tool in WRITE_TOOLS:
         name = prefix + tool
-        if name in allow:
+        # Match each allow rule as a glob (Claude Code permission rules support
+        # `*`/`?`), so partial wildcards like 'mcp__whatsapp__send*' are caught,
+        # not just an exact tool name. Skip the whole-server rules already flagged
+        # above to avoid duplicate errors.
+        matching = sorted(
+            p for p in allow if p not in flagged and fnmatch.fnmatchcase(name, p)
+        )
+        if name in matching:
             errors.append(f"{name} is in permissions.allow; it must be in 'ask' (confirm before send)")
+        elif matching:
+            pats = ", ".join(matching)
+            errors.append(f"{name} is auto-approved by allow pattern(s) [{pats}]; "
+                          "write tools must be in 'ask', not 'allow'")
         if name not in ask:
             errors.append(f"{name} is not in permissions.ask; sends would not prompt for confirmation")
 
     for tool in READ_TOOLS:
         name = prefix + tool
-        if name not in allow:
+        if not any(fnmatch.fnmatchcase(name, p) for p in allow):
             warnings.append(f"{name} not in permissions.allow; it will prompt every call (read-only)")
 
     return errors, warnings, info
