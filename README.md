@@ -120,6 +120,55 @@ This application consists of two main components:
 - The database maintains tables for chats and messages
 - Messages are indexed for efficient searching and retrieval
 
+## Conversation allowlist (this fork)
+
+This fork restricts **both reads and sends** to an explicit set of conversations. Every read tool
+only ever returns allowlisted chats, and the send/download tools refuse anything off the list. This
+is enforced inside the server itself (see `whatsapp-mcp-server/whatsapp.py`), independent of any MCP
+client permission settings.
+
+### Configure it
+
+Point the `WHATSAPP_ALLOWED_CONFIG` environment variable at a JSON file listing the allowed JIDs.
+Set it in your MCP client's server registration, e.g.:
+
+```json
+"env": { "WHATSAPP_ALLOWED_CONFIG": "/absolute/path/to/whatsapp-allowed.json" }
+```
+
+The file format (see `whatsapp-allowed.sample.json`):
+
+```json
+{
+  "allowed": [
+    { "jid": "1234567890@s.whatsapp.net", "note": "Alice (direct)" },
+    { "jid": "120363000000000000@g.us",   "note": "Family group" }
+  ]
+}
+```
+
+Only the `jid` field is used; `note` is for humans. Group chats are supported — list them by their
+full `@g.us` JID (a bare phone number only resolves direct chats).
+
+### Fails closed
+
+If `WHATSAPP_ALLOWED_CONFIG` is unset, the file is missing/unreadable, or it lists no entries, the
+allowlist is **empty and nothing is accessible** — reads return nothing and sends are refused. The
+file is re-read on every call, so edits take effect without restarting the server.
+
+### Finding a chat's JID
+
+Because an empty allowlist hides everything from the MCP, bootstrap by reading the bridge's local
+database directly (this is below the allowlist layer):
+
+```bash
+sqlite3 whatsapp-bridge/store/messages.db "SELECT jid, name FROM chats ORDER BY last_message_time DESC;"
+```
+
+Direct chats appear as `<phone>@s.whatsapp.net`, groups as `<id>@g.us`. The Go `whatsapp-bridge`
+must have been authenticated (QR scan) and synced at least once for the `chats` table to be
+populated.
+
 ## Usage
 
 Once connected, you can interact with your WhatsApp contacts through Claude, leveraging Claude's AI capabilities in your WhatsApp conversations.

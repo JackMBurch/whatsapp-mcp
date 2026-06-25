@@ -1,0 +1,6 @@
+{
+  "allowed": [
+    { "jid": "1234567890@s.whatsapp.net", "note": "Alice (direct chat)" },
+    { "jid": "120363000000000000@g.us", "note": "Family group" }
+  ]
+}
